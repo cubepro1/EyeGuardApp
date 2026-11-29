@@ -1,0 +1,11 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">محافظ چشم هوشمند</string>
+    <string name="initial_hint">پیشنهاد اولیه: فعال‌سازی تنظیم خودکار و محافظ چشم به صورت آفلاین و بی‌مزاحمت برای همه ساعات شبانه‌روز.</string>
+    <string name="approve_initial">تأیید و فعال‌سازی خودکار</string>
+    <string name="switch_label">کنترل انحصاری روشنایی توسط اپ</string>
+    <string name="status_active">وضعیت: فعال و خودکار (آفلاین)</string>
+    <string name="status_manual">وضعیت: غیرفعال (کنترل در دست کاربر/گوشی)</string>
+    <string name="grant_permission">اعطای مجوز تغییر روشنایی</string>
+    <string name="toggle_language">English / فارسی</string>
+</resources>

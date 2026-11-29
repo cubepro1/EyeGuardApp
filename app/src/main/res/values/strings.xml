@@ -1,0 +1,11 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Smart Eye Guard</string>
+    <string name="initial_hint">Initial suggestion: Enable offline, silent automatic eye-care brightness across all hours of the day.</string>
+    <string name="approve_initial">Approve &amp; Enable Auto</string>
+    <string name="switch_label">Exclusive App Brightness Control</string>
+    <string name="status_active">Status: Active &amp; Automatic (Offline)</string>
+    <string name="status_manual">Status: Off (User/System Control)</string>
+    <string name="grant_permission">Grant Brightness Permission</string>
+    <string name="toggle_language">فارسی / English</string>
+</resources>
