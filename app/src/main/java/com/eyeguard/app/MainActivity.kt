@@ -1,4 +1,4 @@
-﻿package com.eyeguard.app
+package com.eyeguard.app
 
 import android.content.Intent
 import android.content.IntentFilter
@@ -23,9 +23,19 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: AppPreferences
     private lateinit var controller: BrightnessController
-    private var screenReceiver: ScreenStateReceiver? = null
+    private lateinit var warmthOverlay: View
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var brightnessObserver: ContentObserver? = null
+    private var screenReceiver: ScreenStateReceiver? = null
+
+    private var isActiveInCurrentPhoneSession = false
     private var isInternalUpdate = false
+
+    private val runAutomaticAdaptation = Runnable {
+        if (isActiveInCurrentPhoneSession && controller.hasWriteSettingsPermission()) {
+            applyAutomaticBrightnessNow()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         prefs = AppPreferences(this)
@@ -35,31 +45,43 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         controller = BrightnessController(this)
+        warmthOverlay = findViewById(R.id.warmthOverlay)
 
         val tvStatus = findViewById<TextView>(R.id.tvStatus)
         val tvInitialHint = findViewById<TextView>(R.id.tvInitialHint)
         val btnApproveInitial = findViewById<Button>(R.id.btnApproveInitial)
+        val cardInitial = findViewById<View>(R.id.cardInitial)
         val switchAuto = findViewById<SwitchMaterial>(R.id.switchAutoProtection)
         val btnToggleLang = findViewById<Button>(R.id.btnToggleLanguage)
         val btnPermission = findViewById<Button>(R.id.btnGrantPermission)
+
+        fun activateAndApplyAutomatically() {
+            prefs.isInitialApproved = true
+            prefs.isAutoProtectionEnabled = true
+            isActiveInCurrentPhoneSession = true
+
+            mainHandler.removeCallbacks(runAutomaticAdaptation)
+            mainHandler.post(runAutomaticAdaptation)
+
+            registerBrightnessObserverIfNeeded()
+            registerScreenOffReceiverIfNeeded()
+        }
 
         fun refreshUi() {
             val hasPerm = controller.hasWriteSettingsPermission()
             btnPermission.visibility = if (hasPerm) View.GONE else View.VISIBLE
 
-            if (!prefs.isInitialApproved) {
-                tvInitialHint.visibility = View.VISIBLE
-                btnApproveInitial.visibility = View.VISIBLE
-            } else {
-                tvInitialHint.visibility = View.GONE
-                btnApproveInitial.visibility = View.GONE
-            }
+            cardInitial.visibility = if (!prefs.isInitialApproved) View.VISIBLE else View.GONE
 
-            switchAuto.isChecked = prefs.isAutoProtectionEnabled
-            tvStatus.text = if (prefs.isAutoProtectionEnabled) {
+            val activeNow = isActiveInCurrentPhoneSession && prefs.isAutoProtectionEnabled
+            switchAuto.isChecked = activeNow
+            tvStatus.text = if (activeNow) {
                 getString(R.string.status_active)
             } else {
                 getString(R.string.status_manual)
+            }
+            if (!activeNow) {
+                warmthOverlay.alpha = 0f
             }
         }
 
@@ -68,11 +90,7 @@ class MainActivity : AppCompatActivity() {
                 startActivity(controller.requestWriteSettingsIntent())
                 return@setOnClickListener
             }
-            prefs.isInitialApproved = true
-            prefs.isAutoProtectionEnabled = true
-            applyBrightnessSafely(respectGracePeriod = false)
-            registerScreenReceiverIfNeeded()
-            registerBrightnessObserverIfNeeded()
+            activateAndApplyAutomatically()
             refreshUi()
         }
 
@@ -82,15 +100,10 @@ class MainActivity : AppCompatActivity() {
                 startActivity(controller.requestWriteSettingsIntent())
                 return@setOnCheckedChangeListener
             }
-            prefs.isAutoProtectionEnabled = isChecked
             if (isChecked) {
-                prefs.isInitialApproved = true
-                applyBrightnessSafely(respectGracePeriod = false)
-                registerScreenReceiverIfNeeded()
-                registerBrightnessObserverIfNeeded()
+                activateAndApplyAutomatically()
             } else {
-                unregisterScreenReceiverSafely()
-                unregisterBrightnessObserverSafely()
+                deactivateCompletely()
             }
             refreshUi()
         }
@@ -106,44 +119,46 @@ class MainActivity : AppCompatActivity() {
             startActivity(controller.requestWriteSettingsIntent())
         }
 
-        if (prefs.isAutoProtectionEnabled && controller.hasWriteSettingsPermission()) {
-            applyBrightnessSafely(respectGracePeriod = true)
-            registerScreenReceiverIfNeeded()
-            registerBrightnessObserverIfNeeded()
-        }
-
+        isActiveInCurrentPhoneSession = false
         refreshUi()
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (prefs.isAutoProtectionEnabled && controller.hasWriteSettingsPermission()) {
-            applyBrightnessSafely(respectGracePeriod = true)
-            registerScreenReceiverIfNeeded()
-            registerBrightnessObserverIfNeeded()
-        }
+    override fun onStop() {
+        deactivateCompletely()
+        super.onStop()
     }
 
     override fun onDestroy() {
-        unregisterScreenReceiverSafely()
-        unregisterBrightnessObserverSafely()
+        deactivateCompletely()
         super.onDestroy()
     }
 
-    private fun applyBrightnessSafely(respectGracePeriod: Boolean) {
+    private fun applyAutomaticBrightnessNow() {
         isInternalUpdate = true
-        controller.applyOnceFromSensorOrFallback(respectGracePeriod)
-        Handler(Looper.getMainLooper()).postDelayed({
-            isInternalUpdate = false
-        }, 600L)
+        controller.applyFastFromAmbientLight { profile ->
+            if (isActiveInCurrentPhoneSession) {
+                warmthOverlay.alpha = profile.warmthAlpha
+            }
+            mainHandler.postDelayed({
+                isInternalUpdate = false
+            }, 1200L)
+        }
+    }
+
+    private fun deactivateCompletely() {
+        isActiveInCurrentPhoneSession = false
+        warmthOverlay.alpha = 0f
+        mainHandler.removeCallbacks(runAutomaticAdaptation)
+        unregisterBrightnessObserverSafely()
+        unregisterScreenReceiverSafely()
     }
 
     private fun registerBrightnessObserverIfNeeded() {
         if (brightnessObserver != null) return
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        val observer = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
                 super.onChange(selfChange)
-                if (!isInternalUpdate && prefs.isAutoProtectionEnabled) {
+                if (isActiveInCurrentPhoneSession && !isInternalUpdate) {
                     controller.learnCurrentSystemBrightnessOnce()
                 }
             }
@@ -166,14 +181,10 @@ class MainActivity : AppCompatActivity() {
         brightnessObserver = null
     }
 
-    private fun registerScreenReceiverIfNeeded() {
+    private fun registerScreenOffReceiverIfNeeded() {
         if (screenReceiver != null) return
         val receiver = ScreenStateReceiver()
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
         } else {
