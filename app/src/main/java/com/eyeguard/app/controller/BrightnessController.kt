@@ -1,4 +1,4 @@
-﻿package com.eyeguard.app.controller
+package com.eyeguard.app.controller
 
 import android.content.Context
 import android.content.Intent
@@ -8,16 +8,27 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import com.eyeguard.app.prefs.AppPreferences
 import java.util.Calendar
 import kotlin.math.abs
+import kotlin.math.ln
+
+data class EyeComfortProfile(
+    val brightness: Int,
+    val kelvin: Int,
+    val warmthAlpha: Float,
+    val lux: Float?
+)
 
 class BrightnessController(private val context: Context) {
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val lightSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT)
     private val prefs = AppPreferences(context)
+    private val handler = Handler(Looper.getMainLooper())
 
     fun hasWriteSettingsPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -40,43 +51,55 @@ class BrightnessController(private val context: Context) {
         }
     }
 
-    fun calculateSafeBaseBrightness(ambientLux: Float?): Int {
+    fun analyzeAndBuildProfile(ambientLux: Float?): EyeComfortProfile {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val isNightHours = hour >= 22 || hour < 6
 
-        val baseBrightness = when {
-            ambientLux == null -> if (isNightHours) 45 else 135
-            ambientLux < 15f -> 35
-            ambientLux < 80f -> 85
-            ambientLux < 350f -> 140
-            ambientLux < 1000f -> 190
-            else -> 235
+        val (minBrightness, maxBrightness, baseKelvin, maxWarmth) = when (hour) {
+            in 6..16 -> ProfileBounds(85, 250, 5200, 0.04f)
+            in 17..20 -> ProfileBounds(70, 190, 3700, 0.16f)
+            else -> ProfileBounds(52, 135, 2750, 0.24f)
         }
 
-        return if (isNightHours) {
-            (baseBrightness * 0.65f).toInt().coerceIn(20, 140)
+        val normalizedLuxFactor = if (ambientLux == null || ambientLux <= 0f) {
+            if (hour in 6..16) 0.55f else 0.25f
         } else {
-            baseBrightness.coerceIn(30, 255)
+            val safeLux = ambientLux.coerceAtLeast(1f)
+            ((ln(safeLux.toDouble()) / ln(2000.0)).toFloat()).coerceIn(0.05f, 1.0f)
         }
+
+        val adaptiveBrightness = (minBrightness + (maxBrightness - minBrightness) * normalizedLuxFactor)
+            .toInt()
+            .coerceIn(45, 255)
+
+        val learned = prefs.getLearnedPreference(ambientLux)
+        val finalBrightness = if (learned != null) {
+            val weight = (learned.count * 0.10f).coerceAtMost(0.35f)
+            ((adaptiveBrightness * (1f - weight)) + (learned.brightness * weight))
+                .toInt()
+                .coerceIn(minBrightness, maxBrightness)
+        } else {
+            adaptiveBrightness
+        }
+
+        val adjustedKelvin = when {
+            ambientLux != null && ambientLux < 15f && hour !in 6..16 -> (baseKelvin - 200).coerceAtLeast(2500)
+            ambientLux != null && ambientLux > 600f && hour in 6..16 -> (baseKelvin + 400).coerceAtMost(5600)
+            else -> baseKelvin
+        }
+
+        val adjustedWarmth = (maxWarmth * (1f - (normalizedLuxFactor * 0.45f)))
+            .coerceIn(0.0f, 0.26f)
+
+        return EyeComfortProfile(
+            brightness = finalBrightness,
+            kelvin = adjustedKelvin,
+            warmthAlpha = adjustedWarmth,
+            lux = ambientLux
+        )
     }
 
-    fun calculatePersonalizedTarget(ambientLux: Float?): Int {
-        val base = calculateSafeBaseBrightness(ambientLux)
-        val learned = prefs.getLearnedPreference(ambientLux) ?: return base
-        val weight = (learned.count * 0.15f).coerceAtMost(0.60f)
-        val combined = (base * (1f - weight)) + (learned.brightness * weight)
-        return combined.toInt().coerceIn(25, 245)
-    }
-
-    fun isInManualGracePeriod(): Boolean {
-        val elapsed = System.currentTimeMillis() - prefs.lastManualOverrideTimeMs
-        return elapsed in 0..30_000L
-    }
-
-    fun applyExclusiveBrightness(targetBrightness: Int, respectGracePeriod: Boolean = true): Boolean {
+    fun applyProfile(profile: EyeComfortProfile): Boolean {
         if (!hasWriteSettingsPermission()) return false
-        if (respectGracePeriod && isInManualGracePeriod()) return true
-
         return try {
             val resolver = context.contentResolver
             Settings.System.putInt(
@@ -84,12 +107,12 @@ class BrightnessController(private val context: Context) {
                 Settings.System.SCREEN_BRIGHTNESS_MODE,
                 Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
             )
-            val current = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, targetBrightness)
-            if (abs(current - targetBrightness) >= 4) {
+            val current = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, profile.brightness)
+            if (abs(current - profile.brightness) >= 2) {
                 Settings.System.putInt(
                     resolver,
                     Settings.System.SCREEN_BRIGHTNESS,
-                    targetBrightness.coerceIn(1, 255)
+                    profile.brightness.coerceIn(45, 255)
                 )
             }
             true
@@ -98,20 +121,26 @@ class BrightnessController(private val context: Context) {
         }
     }
 
-    fun applyOnceFromSensorOrFallback(respectGracePeriod: Boolean = true) {
-        if (!hasWriteSettingsPermission()) return
-        if (respectGracePeriod && isInManualGracePeriod()) return
-
+    fun applyFastFromAmbientLight(onResult: (EyeComfortProfile) -> Unit) {
         if (lightSensor == null) {
-            applyExclusiveBrightness(calculatePersonalizedTarget(null), respectGracePeriod)
+            val profile = analyzeAndBuildProfile(null)
+            applyProfile(profile)
+            onResult(profile)
             return
         }
 
+        var delivered = false
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent?) {
-                val lux = event?.values?.firstOrNull()
-                applyExclusiveBrightness(calculatePersonalizedTarget(lux), respectGracePeriod)
+                if (delivered) return
+                delivered = true
+                handler.removeCallbacksAndMessages(null)
                 sensorManager.unregisterListener(this)
+
+                val lux = event?.values?.firstOrNull()
+                val profile = analyzeAndBuildProfile(lux)
+                applyProfile(profile)
+                onResult(profile)
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -120,11 +149,25 @@ class BrightnessController(private val context: Context) {
         val registered = sensorManager.registerListener(
             listener,
             lightSensor,
-            SensorManager.SENSOR_DELAY_NORMAL
+            SensorManager.SENSOR_DELAY_FASTEST
         )
+
         if (!registered) {
-            applyExclusiveBrightness(calculatePersonalizedTarget(null), respectGracePeriod)
+            val profile = analyzeAndBuildProfile(null)
+            applyProfile(profile)
+            onResult(profile)
+            return
         }
+
+        handler.postDelayed({
+            if (!delivered) {
+                delivered = true
+                sensorManager.unregisterListener(listener)
+                val profile = analyzeAndBuildProfile(null)
+                applyProfile(profile)
+                onResult(profile)
+            }
+        }, 1200L)
     }
 
     fun learnCurrentSystemBrightnessOnce() {
@@ -133,6 +176,7 @@ class BrightnessController(private val context: Context) {
         } catch (_: Exception) {
             return
         }
+        if (current < 40) return
 
         if (lightSensor == null) {
             prefs.recordUserBrightness(current, null)
@@ -158,4 +202,11 @@ class BrightnessController(private val context: Context) {
             prefs.recordUserBrightness(current, null)
         }
     }
+
+    private data class ProfileBounds(
+        val minBrightness: Int,
+        val maxBrightness: Int,
+        val baseKelvin: Int,
+        val maxWarmth: Float
+    )
 }
