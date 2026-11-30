@@ -1,11 +1,10 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Smart Eye Guard</string>
-    <string name="initial_hint">Initial suggestion: Enable offline, silent automatic eye-care brightness across all hours of the day.</string>
-    <string name="approve_initial">Approve &amp; Enable Auto</string>
-    <string name="switch_label">Exclusive App Brightness Control</string>
-    <string name="status_active">Status: Active &amp; Automatic (Offline)</string>
-    <string name="status_manual">Status: Off (User/System Control)</string>
-    <string name="grant_permission">Grant Brightness Permission</string>
-    <string name="toggle_language">فارسی / English</string>
+    <string name="app_name">محافظ چشم هوشمند</string>
+    <string name="status_active">وضعیت: فعال و خودکار (آفلاین)</string>
+    <string name="status_manual">وضعیت: غیرفعال / دستی</string>
+    <string name="exclusive_brightness_label">کنترل انحصاری روشنایی توسط اپ</string>
+    <string name="grant_permission_btn">اعطای مجوز تغییر تنظیمات سیستم</string>
+    <string name="initial_hint">با فعال‌سازی، اپ نور محیط و ساعت شبانه‌روز را تحلیل کرده و تنظیم مناسب را خودکار اعمال می‌کند.</string>
+    <string name="approve_initial_btn">فعال‌سازی خودکار</string>
+    <string name="toggle_language_btn">فارسی / English</string>
 </resources>
